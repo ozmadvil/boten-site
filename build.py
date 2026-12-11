@@ -791,7 +791,7 @@ def _nav() -> list[tuple[str, str]]:
 
 NAV = _nav()
 
-ORG = {"@type": "Organization", "@id": f"{SITE_URL}/#org", "name": NAME, "alternateName": ["נייס ביי", "בוטן", "Boten"],
+ORG = {"@type": "Organization", "@id": f"{SITE_URL}/#org", "name": NAME, "alternateName": ["נייס ביי"],
        "url": f"{SITE_URL}/", "logo": f"{SITE_URL}/assets/logo-192.png", "sameAs": [BOT, CHANNEL, YOUTUBE]}
 
 SITEMAP: list[tuple[str, date | None]] = []
