@@ -9,59 +9,67 @@ name: Publish content pull requests
 # Anything else is left for the owner to merge by hand. To switch this off: disable the workflow in the Actions tab,
 # or delete this file. To undo one publication: revert its commit.
 #
-# pull_request_target runs THIS file from main, so a pull request cannot rewrite the rules that judge it. The build job
-# runs the pull request's code with a read-only token; only the publish job, which runs no code from it, can write.
+# Why a schedule and not a pull request trigger (11/12/2026): GitHub now blocks pull_request_target on public
+# repositories by default, so every run failed at startup. A scheduled run, like pull_request_target before it, runs
+# THIS file from main, so a pull request cannot rewrite the rules that judge it. The check job runs the pull request's
+# guides file with a read-only token; only the publish job, which runs no code from it, can write.
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, edited]
+  schedule:
+    - cron: "7,22,37,52 * * * *"   # about every 15 minutes; GitHub may start a scheduled run some minutes late
+  workflow_dispatch:
 
 permissions: {}
 
 concurrency:
-  group: content-automerge-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: content-automerge
+  cancel-in-progress: false
 
 jobs:
   check:
-    if: >-
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      startsWith(github.event.pull_request.head.ref, 'content/') &&
-      github.event.pull_request.base.ref == 'main' &&
-      contains(github.event.pull_request.body, 'בדיקת עורך: עבר')
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: read
     outputs:
-      ok: ${{ steps.files.outputs.ok }}
+      pr: ${{ steps.pick.outputs.pr }}
+      sha: ${{ steps.pick.outputs.sha }}
     steps:
-      - name: Only guides_content.py may change
-        id: files
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-        run: |
-          files=$(gh api "repos/${{ github.repository }}/pulls/$PR/files" --paginate --jq '.[].filename')
-          echo "$files"
-          if [ "$files" = "guides_content.py" ]; then echo "ok=true" >> "$GITHUB_OUTPUT"; else echo "ok=false" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        if: steps.files.outputs.ok == 'true'
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: main
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        if: steps.files.outputs.ok == 'true'
         with:
           python-version: "3.12"
-      - name: The guides file is data only
-        # guides_content.py is imported by the build, so it would run as code on main after the merge. It may hold
-        # one thing: GUIDES = <a literal list>. No imports, no calls, nothing else.
-        if: steps.files.outputs.ok == 'true'
+      - name: Pick the oldest content pull request that passes every check
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SITE_URL: ${{ vars.SITE_URL || 'https://nicebuy.co.il' }}
+          BOT_FEED_URL: ${{ vars.BOT_FEED_URL || 'https://worker-production-b0bb.up.railway.app/products.json' }}
         run: |
-          python - <<'PY'
+          candidates=$(gh api "repos/$REPO/pulls?state=open&base=main&sort=created&direction=asc&per_page=100" --jq \
+            '.[] | select(.head.repo.full_name == env.REPO) | select(.head.ref | startswith("content/"))
+                 | select(.draft | not) | select((.body // "") | contains("בדיקת עורך: עבר")) | "\(.number) \(.head.sha)"')
+          echo "Candidates:"; echo "${candidates:-none}"
+          mapfile -t lines <<< "$candidates"
+          for line in "${lines[@]}"; do
+            read -r pr sha <<< "$line"
+            [ -z "$pr" ] && continue
+            files=$(gh api "repos/$REPO/pulls/$pr/files?per_page=100" --jq '.[].filename')
+            if [ "$files" != "guides_content.py" ]; then echo "#$pr changes more than guides_content.py, left for the owner"; continue; fi
+            dir="$RUNNER_TEMP/pr-$pr"
+            git fetch -q origin "pull/$pr/head"
+            if [ "$(git rev-parse FETCH_HEAD)" != "$sha" ]; then echo "#$pr moved while checking, next run"; continue; fi
+            git worktree add -q --detach "$dir" "$sha"
+            # guides_content.py is imported by the build, so it would run as code on main after the merge. It may hold
+            # one thing: GUIDES = <a literal list>. No imports, no calls, nothing else.
+            if ! python - "$dir/guides_content.py" <<'PY'
           import ast, sys
-          tree = ast.parse(open("guides_content.py", encoding="utf-8").read())
+          tree = ast.parse(open(sys.argv[1], encoding="utf-8").read())
           body = [n for n in tree.body if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str))]
           ok = (len(body) == 1 and isinstance(body[0], ast.Assign) and len(body[0].targets) == 1
                 and isinstance(body[0].targets[0], ast.Name) and body[0].targets[0].id == "GUIDES")
@@ -70,19 +78,21 @@ jobs:
                   ast.literal_eval(body[0].value)
               except Exception:
                   ok = False
-          if not ok:
-              sys.exit("guides_content.py must be exactly: GUIDES = <literal>. Not merged automatically.")
+          sys.exit(0 if ok else 1)
           PY
-      - name: The site builds with the change
-        if: steps.files.outputs.ok == 'true'
-        env:
-          SITE_URL: ${{ vars.SITE_URL || 'https://nicebuy.co.il' }}
-          BOT_FEED_URL: ${{ vars.BOT_FEED_URL || 'https://worker-production-b0bb.up.railway.app/products.json' }}
-        run: python build.py
+            then echo "#$pr: guides_content.py must be exactly GUIDES = <literal>, left for the owner"; continue; fi
+            # build main's code with the pull request's guides file only
+            cp "$dir/guides_content.py" guides_content.py
+            if ! python build.py; then echo "#$pr: the site does not build with it, left for the owner"; git checkout -q -- guides_content.py; continue; fi
+            git checkout -q -- guides_content.py
+            echo "pr=$pr" >> "$GITHUB_OUTPUT"; echo "sha=$sha" >> "$GITHUB_OUTPUT"
+            echo "Picked #$pr at $sha"
+            break
+          done
 
   publish:
     needs: check
-    if: needs.check.outputs.ok == 'true'
+    if: needs.check.outputs.pr != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -92,8 +102,8 @@ jobs:
       - name: Merge and build the site
         env:
           GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-          SHA: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ needs.check.outputs.pr }}
+          SHA: ${{ needs.check.outputs.sha }}
         run: |
           gh api -X PUT "repos/${{ github.repository }}/pulls/$PR/merge" -f merge_method=squash -f sha="$SHA"
           gh api -X POST "repos/${{ github.repository }}/issues/$PR/comments" -f body="פורסם אוטומטית: שינוי תוכן בלבד, עבר בדיקת עורך ובנייה. לביטול: revert של הקומיט."
