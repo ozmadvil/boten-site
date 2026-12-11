@@ -1353,15 +1353,9 @@ def build_coupons_page():
         answer_now = ("יש כרגע קודי ישראל פעילים, ראו בטבלה." if open_end
                       else f"יש סט פעיל של קודי ישראל עד {fmt_d(end, True)}, ראו בטבלה.")
     else:
-        last = sorted([r for r in platform_all if r["_end"] and r["_end"] < NOW], key=lambda r: r["_min"])
-        prow = "".join(f"<tr><td><code class=\"code bad\">{e(r['code'])}</code></td><td>{platform_amt(r, 'off')}</td>"
-                       f"<td>מעל {platform_amt(r, 'min')}</td><td><span class=\"sticker bad\">{ICON_X}פג תוקף</span></td></tr>" for r in last)
-        when = (f"מ-{fmt_d(last[0]['_start'], True)} עד {fmt_d(last[0]['_end'], True)}" if last else "")
+        # Expired codes are never shown on the site (owner's rule, 11/12/2026: active codes yes, expired codes no)
         platform_html = ("<p>אליאקספרס מוציאה סט קודים לישראל (ILAFF…) לקראת אירועי מבצע, לחלון של כשבוע. "
-                         "אנחנו מפרסמים סט רק כשיש לו חלון תוקף רשמי, ומעדכנים כאן ביום שהוא יוצא.</p>"
-                         + (f"<p>הסט האחרון היה בתוקף {when}:</p>"
-                            f'<div class="table-wrap"><table class="codes"><thead><tr><th>קוד</th><th>הנחה</th><th>מינימום לסל</th>'
-                            f"<th>סטטוס</th></tr></thead><tbody>{prow}</tbody></table></div>" if prow else ""))
+                         "אנחנו מפרסמים סט רק כשיש לו חלון תוקף רשמי, ומעדכנים כאן ביום שהוא יוצא.</p>")
         answer_now = "אין כרגע סט רשמי פעיל של קודי ישראל (ILAFF)."
         if nxt:                                    # from data/events.csv, so it never names an event that is over
             which = "שרץ עכשיו" if nxt["_start"] <= NOW else "הבא"
