@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -1731,12 +1732,22 @@ def build_categories():
 
 # ------------------------------------------------------------------ product pages
 def build_products():
-    """/p/<id>/: one product, its price on the day the bot checked it (never "current"), its codes (masked, like the
-    tiles), the way to check whether the same product sells cheaper elsewhere, and more from its category."""
+    """/p/<id>/: one product, its price on the day the bot checked it (never "current"), its active codes (in full,
+    like the tiles), the way to check whether the same product sells cheaper elsewhere, and more from its category."""
+    # The bot can give two products the same short title (two Baseus earbuds): search engines want a <title> of its own
+    # for every page, so a repeated name gets its "from" price, and if that repeats too, the end of the product id.
+    names = Counter(short_title(x["p"]["title"]) for x in PRODUCT_PAGES.values())
+    priced = Counter(f'{short_title(x["p"]["title"])}|{x["p"]["price"]}' for x in PRODUCT_PAGES.values())
     for pid, entry in PRODUCT_PAGES.items():
         p, c = entry["p"], entry["cat"]
         url, title, short = f"/p/{pid}/", str(p["title"]).strip(), short_title(p["title"])
         price_v = float(p["price"])
+        head_name = meta_name = short
+        if names[short] > 1:
+            head_name = f"{short}, החל מ-{ils(price_v)}"
+            if priced[f'{short}|{p["price"]}'] > 1:
+                head_name += f" ({pid[-5:]})"
+                meta_name = f"{short} ({pid[-5:]})"
         when = iso_dt(p.get("checked") or p.get("posted"))
         asof = f"נכון ל-{when.strftime('%d/%m/%Y')}" if when else "לפי הבדיקה האחרונה"
         on = str(p.get("owner_note") or "")[:60]
@@ -1785,8 +1796,8 @@ def build_products():
 </section>
 {more}"""
         crumbs = ([(f"/c/{c['slug']}/", c["name"])] if c else []) + [(url, short)]
-        page(url, f"{short}: מחיר בשקלים מאליאקספרס | {NAME}",
-             _meta(f"{short} מאליאקספרס: החל מ-{ils(price_v)}, {asof} (המחיר עשוי להשתנות). "
+        page(url, f"{head_name}: מחיר בשקלים מאליאקספרס | {NAME}",
+             _meta(f"{meta_name} מאליאקספרס: החל מ-{ils(price_v)}, {asof} (המחיר עשוי להשתנות). "
                    "ואיך בודקים אם מוכר אחר מוכר את אותו מוצר בזול יותר."),
              body, crumbs=crumbs, updated=latest(p.get("checked") or p.get("posted")))
 
