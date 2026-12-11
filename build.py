@@ -118,6 +118,8 @@ def page_key(path: str) -> str:
         return "g" + re.sub(r"[^a-z0-9]", "", parts[1])
     if parts[0] == "c" and len(parts) > 1:
         return "c" + re.sub(r"[^a-z0-9]", "", parts[1])
+    if parts[0] == "p" and len(parts) > 1:
+        return "p" + re.sub(r"[^a-z0-9]", "", parts[1])
     return re.sub(r"[^a-z0-9]", "", parts[0].replace(".html", "")) or "home"
 
 
@@ -320,6 +322,34 @@ def load_categories() -> list[dict]:
 
 
 categories = load_categories()
+
+
+# A page of its own for every product the site shows (/p/<AliExpress product id>/). The first place a product turns
+# up wins (the home feed carries the owner's own fields: his code, Israel code, temporary price); a category it also
+# sits in gives the page its "more from this category". A product that leaves the feeds loses its page at the next build.
+PRODUCT_ID = re.compile(r"[0-9]{5,20}")
+
+
+def product_index() -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    for c, rows in [(None, products)] + [(c, c["products"]) for c in categories]:
+        for p in rows:
+            pid = str(p.get("id") or "")
+            if not PRODUCT_ID.fullmatch(pid):
+                continue
+            if pid not in out:
+                out[pid] = {"p": p, "cat": c}
+            elif c and not out[pid]["cat"]:
+                out[pid]["cat"] = c
+    return out
+
+
+PRODUCT_PAGES = product_index()
+
+
+def product_path(p: dict) -> str | None:
+    pid = str(p.get("id") or "")
+    return f"/p/{pid}/" if pid in PRODUCT_PAGES else None
 
 
 # Creators who work with NiceBuy (data/creators.json, checked by creators.py). The file says who chose which
@@ -1132,6 +1162,9 @@ def product_tiles(rows: list[dict], path: str) -> str:
             except (TypeError, ValueError):
                 pass
         attrs = f'href="{e(p['link'])}" rel="sponsored nofollow noopener" target="_blank"'
+        own = product_path(p)
+        more = (f'<a class="tpage" href="{BASE}{own}">פרטים והשוואת מחיר<span class="sr-only">: {e(short_title(p["title"]))}</span></a>'
+                if own and own != path else "")
         vid = VIDEO_BY_PID.get(str(p.get("id")))
         vtag = (f'<a class="vtag" href="{yt_url(vid)}" target="_blank" rel="noopener">▶ סרטון שלנו<span class="sr-only">: '
                 f'{e(vid["title"])} (נפתח ביוטיוב)</span></a>') if vid else ""
@@ -1145,7 +1178,7 @@ def product_tiles(rows: list[dict], path: str) -> str:
 </a>
 {coupons}
 <a class="cta" {attrs} tabindex="-1" aria-hidden="true">{ICON_CART}לצפייה במוצר</a>
-</div></li>""")
+{more}</div></li>""")
     return f'<ul class="tiles">{"".join(tiles)}</ul>'
 
 
@@ -1682,7 +1715,7 @@ def build_categories():
 <span class="updated">{upd_txt}מחיר בשקלים</span></header>
 {category_intro(c['slug'])}
 {grid}"""
-        items = [{"@type": "ListItem", "position": i, "url": p["link"], "name": short_title(p["title"])}
+        items = [{"@type": "ListItem", "position": i, "url": SITE_URL + (product_path(p) or url), "name": short_title(p["title"])}
                  for i, p in enumerate(c["products"][:24], 1)]
         schema = [{"@type": "CollectionPage", "name": f"{c['name']} מאליאקספרס", "inLanguage": "he-IL",
                    "mainEntity": {"@type": "ItemList", "itemListElement": items}}] if items else []
@@ -1693,6 +1726,68 @@ def build_categories():
                    "products": c["products"][:3]})
         if not c["products"]:                             # no thin pages in the sitemap
             SITEMAP[:] = [(u, d) for u, d in SITEMAP if u != SITE_URL + url]
+
+
+# ------------------------------------------------------------------ product pages
+def build_products():
+    """/p/<id>/: one product, its price on the day the bot checked it (never "current"), its codes (masked, like the
+    tiles), the way to check whether the same product sells cheaper elsewhere, and more from its category."""
+    for pid, entry in PRODUCT_PAGES.items():
+        p, c = entry["p"], entry["cat"]
+        url, title, short = f"/p/{pid}/", str(p["title"]).strip(), short_title(p["title"])
+        price_v = float(p["price"])
+        when = iso_dt(p.get("checked") or p.get("posted"))
+        asof = f"נכון ל-{when.strftime('%d/%m/%Y')}" if when else "לפי הבדיקה האחרונה"
+        on = str(p.get("owner_note") or "")[:60]
+        note = f'<p class="pnote">{e(on)}</p>' if on else ""
+        try:
+            if p.get("temp_price"):
+                note += f'<p class="pnote">מוצר ראשון ב-₪{float(p["temp_price"]):.2f}</p>'
+        except (TypeError, ValueError):
+            pass
+        coupons = tile_coupons(p)
+        coupons = (f'<div class="pcodes"><p class="plabel">קודים שמתאימים למוצר (לחיצה מעתיקה את הקוד ופותחת את המוצר):</p>'
+                   f'{coupons}</div>') if coupons else ""
+        vid = VIDEO_BY_PID.get(pid)
+        video = (f'<p class="pvideo"><a href="{yt_url(vid)}" target="_blank" rel="noopener">▶ הסרטון שלנו על המוצר ביוטיוב</a></p>'
+                 if vid else "")
+        cat_html = (f'<a href="{BASE}/c/{c["slug"]}/">{e(c["name"])}</a> · ' if c else "")
+        guide = f"{BASE}/guides/same-product-cheaper/"
+        others = [x for x in (c["products"] if c else products) if str(x.get("id")) != pid][:8]
+        more = ""
+        if others:
+            head = f"עוד ב{e(c['name'])}" if c else "עוד מוצרים שנבחרו"
+            more = (f'<section aria-labelledby="more-products"><h2 id="more-products">{head}</h2>'
+                    f'{product_tiles(others, url)}</section>')
+        body = f"""<header class="page-head"><h1>{e(title)}</h1>
+<span class="updated">{cat_html}מחיר בשקלים</span></header>
+<div class="pmain">
+<img class="pimg" src="{e(p['image'])}" alt="{e(short)}" width="480" height="480" decoding="async" referrerpolicy="no-referrer">
+<div class="pinfo">
+<p class="bprice">{FROM}{price(price_v)}</p>
+<p class="basof">{asof} · המחיר באליאקספרס עשוי להשתנות ואינו כולל משלוח</p>
+{note}{coupons}
+<a class="btn buy" href="{e(p['link'])}" rel="sponsored nofollow noopener" target="_blank">{ICON_CART}לצפייה במוצר באליאקספרס</a>
+<p class="pdisc">* קישור שותפים של אליאקספרס: על קנייה דרכו NiceBuy מקבל עמלה, והמחיר שלכם לא משתנה.</p>
+{video}
+</div>
+</div>
+<section class="pcompare" aria-labelledby="compare"><h2 id="compare">יש את אותו מוצר בזול יותר?</h2>
+<p>באליאקספרס אותו מוצר נמכר לא פעם אצל כמה מוכרים, בכמה מחירים. כך בודקים:</p>
+<ol>
+<li>מעתיקים את הלינק של המוצר מאליאקספרס (באפליקציה: כפתור השיתוף ואז העתקת הקישור).</li>
+<li>מדביקים אותו בשדה החיפוש בראש הדף.</li>
+<li>רואים את המחיר בשקלים, קוד מוכר אם יש, ומוכרים אחרים שמוכרים מוצר דומה בזול יותר.</li>
+</ol>
+<p>לפני שקונים מוכר אחר, בודקים שזה אותו דגם ואותה גרסה, ומשווים את הסכום הסופי בקופה עם המשלוח. הפירוט במדריך
+<a href="{guide}">איך מוצאים את אותו מוצר בזול יותר</a>.</p>
+</section>
+{more}"""
+        crumbs = ([(f"/c/{c['slug']}/", c["name"])] if c else []) + [(url, short)]
+        page(url, f"{short}: מחיר בשקלים מאליאקספרס | {NAME}",
+             _meta(f"{short} מאליאקספרס: החל מ-{ils(price_v)}, {asof} (המחיר עשוי להשתנות). "
+                   "ואיך בודקים אם מוכר אחר מוכר את אותו מוצר בזול יותר."),
+             body, crumbs=crumbs, updated=latest(p.get("checked") or p.get("posted")))
 
 
 # ------------------------------------------------------------------ creators' pages
@@ -2117,7 +2212,7 @@ def main():
                              [p["image"] for c in categories for p in c["products"][:3]], OUT)
     except Exception as ex:
         print(f"share cards: no prefetch ({ex})")
-    build_home(); build_coupons_page(); build_coupon_types(); build_not_working(); build_guides(); build_categories(); build_creators(); build_stores(); build_about(); build_videos(); build_accessibility(); build_privacy(); build_terms(); build_404()
+    build_home(); build_coupons_page(); build_coupon_types(); build_not_working(); build_guides(); build_categories(); build_products(); build_creators(); build_stores(); build_about(); build_videos(); build_accessibility(); build_privacy(); build_terms(); build_404()
     build_meta_files()
     print(f"built {len(SITEMAP)} pages into {OUT} (base={BASE or '/'}), {len(seller)} seller codes, "
           f"{len(platform_active)} platform codes active, {len(events_live)} sale events ahead")
