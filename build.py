@@ -552,7 +552,7 @@ document.addEventListener('error', function (ev) {
 function esc(t) { return String(t == null ? '' : t).replace(/[&<>"']/g, function (c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
 function priceHtml(v) { var p = Number(v).toFixed(2).split('.'); return '<span class="price"><span class="cur">₪</span><span>' + p[0] + '</span>' + (p[1] !== '00' ? '<span class="sr-only">.</span><span class="ag">' + p[1] + '</span>' : '') + '</span>'; }
 function ils(v) { return '₪' + (Math.abs(v - Math.round(v)) < 0.005 ? Math.round(v) : Number(v).toFixed(2)); }
-function maskCode(c) { var k = c.length > 5 ? 3 : 2; return c.slice(0, k) + '•'.repeat(Math.max(3, Math.min(5, c.length - k))); }
+function maskCode(c) { return c; }   // active codes in full (owner's choice, 11/12/2026)
 function couponBtn(code, kind, what, link) {
   return '<button class="tcoupon" type="button" data-code="' + esc(code) + '" data-href="' + esc(link) + '">' +
     '<span class="tc-what"><b>' + kind + '</b> ' + esc(what) + '</span><span class="tc-code"><span class="tc-txt">' + esc(maskCode(code)) + '</span><span class="tc-act">העתקה ומעבר</span></span><span class="sr-only"> לאליאקספרס</span></button>';
@@ -1098,12 +1098,13 @@ def code_label(p: dict) -> str | None:
 
 
 def mask_code(code: str) -> str:
-    keep = 3 if len(code) > 5 else 2
-    return code[:keep] + "•" * max(3, min(5, len(code) - keep))
+    # Active codes are shown in full (owner's choice, 11/12/2026). Expired codes never reach here: tile_coupons and
+    # platform_active drop a code once its end date passes.
+    return code
 
 
 def coupon_btn(code: str, kind: str, what: str, link: str) -> str:
-    """A code inside the card: shown partly; a click copies it and opens the product (affiliate link) in a new tab."""
+    """A code inside the card, shown in full while active; a click copies it and opens the product (affiliate link) in a new tab."""
     return (f'<button class="tcoupon" type="button" data-code="{e(code)}" data-href="{e(link)}" '
             f'>'
             f'<span class="tc-what"><b>{kind}</b> {what}</span>'
