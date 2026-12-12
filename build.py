@@ -1258,6 +1258,15 @@ def video_cards(rows: list[dict], wide: bool = False) -> str:
     return f'<ul class="{"vgrid" if wide else "vrow"}">{"".join(out)}</ul>'
 
 
+def _iso_dt(d: str) -> str:
+    """A date for structured data with time and Israel's offset: Google wants a full ISO 8601 date-time
+    (2026-11-08 -> 2026-11-08T12:00:00+02:00). A value that already has a time keeps it, given a zone."""
+    dt = datetime.fromisoformat(d) if "T" in d else datetime.fromisoformat(d).replace(hour=12)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=IL)
+    return dt.isoformat(timespec="seconds")
+
+
 def build_videos():
     path = "/videos/"
     if not VIDEOS:
@@ -1265,7 +1274,7 @@ def build_videos():
     shorts = [v for v in VIDEOS if v["kind"] == "short"]
     longs = [v for v in VIDEOS if v["kind"] != "short"]
     schema = [{"@type": "VideoObject", "name": v["title"], "description": v.get("text") or v["title"],
-               "thumbnailUrl": f"{SITE_URL}/assets/videos/{v['yt']}.jpg", "uploadDate": v["date"],
+               "thumbnailUrl": f"{SITE_URL}/assets/videos/{v['yt']}.jpg", "uploadDate": _iso_dt(v["date"]),
                "duration": v.get("duration"), "contentUrl": yt_url(v),
                "embedUrl": f"https://www.youtube.com/embed/{v['yt']}"} for v in VIDEOS]
     body = f"""<header class="page-head"><h1>סרטונים: מוצרים שבדקנו בעצמנו</h1>
