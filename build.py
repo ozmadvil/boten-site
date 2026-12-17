@@ -327,7 +327,8 @@ categories = load_categories()
 
 # A page of its own for every product the site shows (/p/<AliExpress product id>/). The first place a product turns
 # up wins (the home feed carries the owner's own fields: his code, Israel code, temporary price); a category it also
-# sits in gives the page its "more from this category". A product that leaves the feeds loses its page at the next build.
+# sits in gives the page its "more from this category". A product that leaves the feeds keeps a page of its own for
+# PAST_DAYS (see past_products): no price, a note that it left our picks, and what its category has now.
 PRODUCT_ID = re.compile(r"[0-9]{5,20}")
 
 
@@ -346,6 +347,53 @@ def product_index() -> dict[str, dict]:
 
 
 PRODUCT_PAGES = product_index()
+
+
+# Products that had a page and left the feeds (the bot swaps products every day). Google had their address in the
+# sitemap, so instead of a 404 the address keeps a page: the product's name and photo, no price (we no longer check it),
+# a note that it left our picks, and what its category shows now. noindex, so search engines drop it from results
+# without a "Not found" error, and it is not in the sitemap. The list travels from build to build the way the feeds
+# do: each build publishes it under /feed/ and the next one reads it from the live site (or the local copy).
+PAST_NAME = "past-products.json"
+PAST_DAYS = 90
+
+
+def past_products() -> dict[str, dict]:
+    import urllib.request
+    old: dict = {}
+    cache = ROOT / "data" / PAST_NAME
+    sources = [] if os.environ.get("BOT_FEED_URL", "x") == "off" else [f"{SITE_URL}/feed/{PAST_NAME}"]
+    for url in sources:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "boten-site-build"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                old = json.loads(r.read().decode("utf-8")).get("products", {})
+            print(f"{PAST_NAME}: from the last build")
+        except Exception as ex:
+            print(f"{PAST_NAME}: last build unavailable ({ex})")
+    if not isinstance(old, dict) or (not old and cache.exists()):
+        try:
+            old = json.loads(cache.read_text(encoding="utf-8")).get("products", {})
+            print(f"{PAST_NAME}: from the local cache")
+        except Exception:
+            old = {}
+    today = NOW.date().isoformat()
+    cutoff = (NOW - timedelta(days=PAST_DAYS)).date().isoformat()
+    out = {}
+    for pid, x in (old if isinstance(old, dict) else {}).items():
+        if (PRODUCT_ID.fullmatch(str(pid)) and isinstance(x, dict) and str(x.get("seen", "")) >= cutoff
+                and x.get("title") and IMAGE_HOST.match(str(x.get("image", ""))) and AFFILIATE.match(str(x.get("link", "")))):
+            out[str(pid)] = {k: x.get(k) for k in ("title", "image", "link", "cat", "seen")}
+    for pid, entry in PRODUCT_PAGES.items():
+        p, c = entry["p"], entry["cat"]
+        out[pid] = {"title": str(p["title"]).strip(), "image": p["image"], "link": p["link"],
+                    "cat": c["slug"] if c else (out.get(pid) or {}).get("cat"), "seen": today}
+    FEEDS[PAST_NAME] = {"updated": NOW.isoformat(timespec="minutes"), "products": out}
+    cache.write_text(json.dumps(FEEDS[PAST_NAME], ensure_ascii=False), encoding="utf-8")
+    return out
+
+
+PAST = past_products()
 
 
 def product_path(p: dict) -> str | None:
@@ -859,7 +907,8 @@ def mark_new_tab(doc: str) -> str:
 
 def page(path: str, title: str, description: str, body: str, crumbs: list[tuple[str, str]] | None = None,
          schema: list[dict] | None = None, full: bool = False, js: bool = False,
-         updated: date | None = None, card: dict | None = None, tab: str | None = None, noindex: bool = False) -> None:
+         updated: date | None = None, card: dict | None = None, tab: str | None = None, noindex: bool = False,
+         follow: bool = False) -> None:
     """full=True: body brings its own full-bleed sections. Otherwise it is a reading page, wrapped and closed with the bot invite.
     updated: the date this page's content last changed (footer, sitemap). card: what goes on the share image."""
     url = SITE_URL + path
@@ -914,7 +963,7 @@ def page(path: str, title: str, description: str, body: str, crumbs: list[tuple[
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{e(tab or title)}</title>
-<meta name="description" content="{e(description)}">{'<meta name="robots" content="noindex, nofollow">' if noindex else ''}
+<meta name="description" content="{e(description)}">{('<meta name="robots" content="noindex, follow">' if follow else '<meta name="robots" content="noindex, nofollow">') if noindex else ''}
 <link rel="canonical" href="{url}">
 <meta property="og:type" content="website">
 <meta property="og:locale" content="he_IL">
@@ -1809,6 +1858,34 @@ def build_products():
              _meta(f"{meta_name} מאליאקספרס: החל מ-{ils(price_v)}, {asof} (המחיר עשוי להשתנות). "
                    "ואיך בודקים אם מוכר אחר מוכר את אותו מוצר בזול יותר."),
              body, crumbs=crumbs, updated=latest(p.get("checked") or p.get("posted")))
+
+    by_slug = {c["slug"]: c for c in categories}
+    for pid, x in PAST.items():
+        if pid in PRODUCT_PAGES:
+            continue
+        url, title, short = f"/p/{pid}/", str(x["title"]), short_title(x["title"])
+        c = by_slug.get(x.get("cat") or "")
+        now_rows = (c["products"] if c else products)[:8]
+        more = ""
+        if now_rows:
+            head = f"מה יש עכשיו ב{e(c['name'])}" if c else "מוצרים שנבחרו עכשיו"
+            more = (f'<section aria-labelledby="more-products"><h2 id="more-products">{head}</h2>'
+                    f'{product_tiles(now_rows, url)}</section>')
+        cat_html = f'<a href="{BASE}/c/{c["slug"]}/">{e(c["name"])}</a> · ' if c else ""
+        body = f"""<header class="page-head"><h1>{e(title)}</h1>
+<span class="updated">{cat_html}כבר לא ברשימה שלנו</span></header>
+<div class="pmain">
+<img class="pimg" src="{e(x['image'])}" alt="{e(short)}" width="480" height="480" decoding="async" referrerpolicy="no-referrer">
+<div class="pinfo">
+<p class="pnote">המוצר הזה יצא מהמוצרים שאנחנו בודקים, ולכן אין כאן מחיר. אפשר לבדוק אותו באליאקספרס, או להדביק את הלינק שלו בשדה החיפוש בראש הדף ולראות מחיר בשקלים ומוכרים אחרים.</p>
+<a class="btn buy" href="{e(x['link'])}" rel="sponsored nofollow noopener" target="_blank">{ICON_CART}לבדיקת המוצר באליאקספרס</a>
+<p class="pdisc">* קישור שותפים של אליאקספרס: על קנייה דרכו NiceBuy מקבל עמלה, והמחיר שלכם לא משתנה.</p>
+</div>
+</div>
+{more}"""
+        crumbs = ([(f"/c/{c['slug']}/", c["name"])] if c else []) + [(url, short)]
+        page(url, f"{short} | {NAME}", _meta(f"{short}: המוצר יצא מהרשימה של NiceBuy. מה יש עכשיו בקטגוריה."),
+             body, crumbs=crumbs, updated=latest(x.get("seen")), noindex=True, follow=True)
 
 
 # ------------------------------------------------------------------ creators' pages
